@@ -1,21 +1,50 @@
-# @eamonxg/aurora-tokens
+# @eamonxg/luci-theme-tokens
 
-Aurora design-token model in one package:
+Design-token toolkit for eamonxg's LuCI themes: an OKLCH derivation engine, CSS
+emission helpers, the Aurora token model, and prebuilt dist artifacts.
 
-- **engine.js** — five OKLCH operators (`mix` / `shade` / `set` / `alpha` / `const`) (import via `@eamonxg/aurora-tokens/engine` to reuse the mechanism with your own spec; `createResolver` comes from the package root)
-- **spec.js / defaults.js** — the Aurora derivation rules and default palette (the single source of truth)
-- **resolve.js** — `resolveTokens(mode, inputs)` / `resolveMode(mode)` bound to the Aurora spec
-- **dist/tokens.global.js** — prebuilt browser IIFE (`AuroraTokens` global; expects a `Color` global from colorjs.io), built on publish
+## Entry points
 
-## Consumers
+- **`/engine`** — the mechanism, theme-agnostic: five OKLCH operators (`mix` /
+  `shade` / `set` / `alpha` / `konst`, plus `toOklch`) and `createResolver`,
+  which binds a `DERIVATIONS` spec (your own or Aurora's) to a
+  `resolveTokens(mode, inputs)` function.
+- **`/emit`** — CSS building blocks shared by theme token generators: `kebab`
+  (snake_case → kebab-case), `block` (selector + token maps → a `:root { ... }`
+  body, deliberately left unclosed for callers to extend), and `themeColors`
+  (keys → Tailwind `@theme inline` `--color-*` mappings).
+- **`/aurora`** — the Aurora theme's own identity: `DERIVATIONS` / `FIXED`
+  (spec), `DEFAULTS` (default palette), `STRUCTURE` / `THEME_STRUCTURE`
+  (non-colour tokens), `PRESETS` (named palettes), and `resolveTokens` /
+  `resolveMode`, the engine pre-bound to Aurora's spec.
 
-- [luci-theme-aurora](https://github.com/eamonxg/luci-theme-aurora) imports the ESM model at build time to generate its CSS variables.
-- [luci-app-aurora-config](https://github.com/eamonxg/luci-app-aurora-config) vendors `dist/tokens.global.js` by pinned version (`scripts/sync-tokens.mjs`).
+## `dist/aurora/`
+
+Built by `node build.mjs` (also runs on `prepublishOnly`); `dist/` itself is
+gitignored, not committed.
+
+| Artifact | Consumer |
+|---|---|
+| `tokens.css` | [luci-theme-aurora](https://github.com/eamonxg/luci-theme-aurora) `@import`s it directly as the theme's `_tokens.css`. |
+| `tokens.global.js` | [luci-app-aurora-config](https://github.com/eamonxg/luci-app-aurora-config) vendors it as a browser IIFE (`AuroraTokens` global; expects a `Color` global from colorjs.io) for its live-preview theme editor. |
+| `color-tokens.conf` | Vendored by luci-app-aurora-config: the ordered shell key list its `rpcd` backend reads for preset/import validation. |
+| `presets.json` | Vendored by luci-app-aurora-config: named palettes fully resolved to runtime hex, in the same key order as `color-tokens.conf`. |
+
+[luci-theme-shadcn](https://github.com/eamonxg/luci-theme-shadcn) doesn't
+consume `dist/`; it imports `/engine` + `/emit` directly and binds its own
+`DERIVATIONS` spec, independent of the Aurora model.
 
 ## Versioning
 
-Independent semver. Removing/renaming a token or changing derivation semantics is **major**; adding a token is **minor**; value tweaks are **patch**.
+Independent semver. Removing/renaming a token or changing derivation
+semantics is **major**; adding a token is **minor**; value tweaks are
+**patch**.
 
 ## Release
 
-Tag `vX.Y.Z` (matching package.json) and push — CI tests and publishes with the repo's `NPM_TOKEN` secret.
+Tag `vX.Y.Z` (matching `package.json`) and push — CI tests and publishes with
+the repo's `NPM_TOKEN` secret.
+
+---
+
+Renamed from `@eamonxg/aurora-tokens` (≤1.3.1).

@@ -1,12 +1,12 @@
 {
-  "name": "@eamonxg/aurora-tokens",
-  "version": "1.3.1",
-  "description": "Aurora design-token model: OKLCH derivation engine (mix/shade/set/alpha/const), the Aurora token spec and defaults, plus a prebuilt browser global (dist/tokens.global.js). Consumed by luci-theme-aurora at build time and vendored by luci-app-aurora-config.",
+  "name": "@eamonxg/luci-theme-tokens",
+  "version": "2.0.0",
+  "description": "Design-token toolkit for eamonxg's LuCI themes: OKLCH derivation engine (mix/shade/set/alpha/const), CSS emission helpers, the Aurora token model, and prebuilt dist artifacts (tokens.css, browser global, shell conf, resolved presets).",
   "license": "Apache-2.0",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/eamonxg/aurora-tokens.git"
+    "url": "git+https://github.com/eamonxg/luci-theme-tokens.git"
   },
   "exports": {
     "./engine": "./engine.js",
