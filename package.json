@@ -11,12 +11,14 @@
   "exports": {
     "./engine": "./engine.js",
     "./aurora": "./aurora/index.js",
+    "./emit": "./emit.js",
     "./dist/*": "./dist/*"
   },
   "files": [
     "engine.js",
     "operators.js",
     "resolve.js",
+    "emit.js",
     "aurora/",
     "dist/"
   ],
