@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import Color from "colorjs.io";
-import { DERIVATIONS } from "../spec.js";
-import { DEFAULTS } from "../defaults.js";
-import { resolveTokens } from "../resolve.js";
+import { DERIVATIONS } from "../aurora/spec.js";
+import { DEFAULTS } from "../aurora/defaults.js";
+import { resolveTokens } from "../aurora/index.js";
 
 // The published dist must behave identically to the ESM engine it was built
 // from. Runs on prepublishOnly, so a broken bundle can't reach npm.
@@ -13,7 +13,7 @@ test("dist/tokens.global.js matches the ESM engine token-for-token", async () =>
   const sandbox = { Color };
   vm.createContext(sandbox);
   vm.runInContext(
-    await readFile(new URL("../dist/tokens.global.js", import.meta.url), "utf8"),
+    await readFile(new URL("../dist/aurora/tokens.global.js", import.meta.url), "utf8"),
     sandbox,
   );
   const global = sandbox.AuroraTokens;
