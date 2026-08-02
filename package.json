@@ -9,16 +9,15 @@
     "url": "git+https://github.com/eamonxg/aurora-tokens.git"
   },
   "exports": {
-    ".": "./index.js",
-    "./engine": "./engine.js"
+    "./engine": "./engine.js",
+    "./aurora": "./aurora/index.js",
+    "./dist/*": "./dist/*"
   },
   "files": [
-    "index.js",
     "engine.js",
+    "operators.js",
     "resolve.js",
-    "spec.js",
-    "defaults.js",
-    "structure.js",
+    "aurora/",
     "dist/"
   ],
   "scripts": {

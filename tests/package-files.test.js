@@ -9,18 +9,23 @@ const root = resolve(here, "..");
 const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
 
 // `files` is a whitelist: a module reachable from an entry point but missing
-// from it is absent from the published tarball, so the package installs and
-// then throws ERR_MODULE_NOT_FOUND on import. v1.3.0 shipped exactly that way
-// after structure.js was added without updating the list.
+// from it is absent from the published tarball (v1.3.0 shipped that way).
+// Directory entries ("aurora/", "dist/") whitelist their whole subtree.
+const published = (file) =>
+  pkg.files.some((f) => (f.endsWith("/") ? file.startsWith(f) : file === f));
+
 const localImports = (file) => {
   const src = readFileSync(resolve(root, file), "utf8");
-  return [...src.matchAll(/from\s+"(\.\/[^"]+)"/g)].map((m) =>
-    m[1].replace(/^\.\//, ""),
+  const dir = dirname(file);
+  return [...src.matchAll(/from\s+"(\.\.?\/[^"]+)"/g)].map((m) =>
+    resolve("/", dir, m[1]).slice(1),
   );
 };
 
 test("every module reachable from an entry point is in files", () => {
-  const entries = Object.values(pkg.exports).map((p) => p.replace(/^\.\//, ""));
+  const entries = Object.values(pkg.exports)
+    .map((p) => p.replace(/^\.\//, ""))
+    .filter((p) => p.endsWith(".js"));
   const seen = new Set();
   const queue = [...entries];
 
@@ -33,15 +38,16 @@ test("every module reachable from an entry point is in files", () => {
 
   for (const file of seen) {
     assert.ok(
-      pkg.files.includes(file),
-      `${file} is reachable from an entry point but missing from package.json "files" — it would not be published`,
+      published(file),
+      `${file} is reachable from an entry point but not covered by package.json "files"`,
     );
   }
 });
 
-test("every entry point in exports is itself published", () => {
+test("every concrete entry point in exports is itself published", () => {
   for (const target of Object.values(pkg.exports)) {
     const file = target.replace(/^\.\//, "");
-    assert.ok(pkg.files.includes(file), `export target not in files: ${file}`);
+    if (!file.endsWith(".js")) continue;
+    assert.ok(published(file), `export target not in files: ${file}`);
   }
 });

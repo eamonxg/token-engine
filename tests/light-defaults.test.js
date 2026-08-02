@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Color from "colorjs.io";
-import { resolveMode, resolveTokens } from "../index.js";
-import { DEFAULTS } from "../defaults.js";
+import { resolveMode, resolveTokens } from "../aurora/index.js";
+import { DEFAULTS } from "../aurora/defaults.js";
 
 const lch = (s) => {
   const c = new Color(s).to("oklch");

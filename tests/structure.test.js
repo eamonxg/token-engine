@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STRUCTURE, THEME_STRUCTURE } from "../index.js";
-import { DERIVATIONS } from "../spec.js";
+import { STRUCTURE, THEME_STRUCTURE } from "../aurora/index.js";
+import { DERIVATIONS } from "../aurora/spec.js";
 
 test("structural tokens use snake_case keys and non-empty literal values", () => {
   for (const [k, v] of Object.entries(STRUCTURE)) {

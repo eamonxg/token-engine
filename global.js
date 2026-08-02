@@ -2,9 +2,9 @@
 // luci-app-aurora-config. Bundled by build-global.mjs with `colorjs.io`
 // aliased to the page's global `Color` (utils/color.global.js), so that must
 // load first. Exposed as the global `AuroraTokens`.
-import { DERIVATIONS } from "./spec.js";
-import { DEFAULTS } from "./defaults.js";
-import { resolveTokens } from "./resolve.js";
+import { DERIVATIONS } from "./aurora/spec.js";
+import { DEFAULTS } from "./aurora/defaults.js";
+import { resolveTokens } from "./aurora/index.js";
 
 // The editable-input order is canonically the key order of defaults.js.
 export const INPUTS = Object.keys(DEFAULTS.light);
