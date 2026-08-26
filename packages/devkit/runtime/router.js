@@ -181,8 +181,18 @@ return baseclass.extend({
     this.hookSession();
     this.hookVisibility();
 
-    ui.menu.load().then((tree) => {
+    // The menu module is uniformly named menu-<theme>; the theme is the base
+    // name of the media dir (aurora, shadcn, bootstrap…). Deriving it keeps a
+    // theme literal out of this file while giving the router the instance
+    // whose syncRoute()/closeSurfaces() it drives — no per-theme glue in the
+    // theme's menu module. A theme without such a module simply gets null.
+    const theme = RT.env.media.split("/").filter(Boolean).pop();
+    Promise.all([
+      ui.menu.load(),
+      RT.require(`menu-${theme}`).catch(() => null),
+    ]).then(([tree, menu]) => {
       this.tree = tree;
+      this.menu = menu;
       const current = this.initialRoute();
       if (!current) return;
       // A document prefetch the router will never load is wasted CPU.
@@ -718,6 +728,7 @@ return baseclass.extend({
       // no view alive.
       this.teardown();
       this.setEnvironment(r);
+      this.menu?.syncRoute?.();
       this.emit("luci-navigate", r);
       await this.flushUci();
       if (gen !== this.gen || ev.signal.aborted) return;
@@ -766,6 +777,7 @@ return baseclass.extend({
     this.clearViewIntervals();
     this.clearViewListeners();
     ui.hideModal();
+    this.menu?.closeSurfaces?.();
   },
 
   // Documents start with an empty uci cache; network.js answers out of it

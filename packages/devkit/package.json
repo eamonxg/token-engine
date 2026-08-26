@@ -1,6 +1,6 @@
 {
   "name": "@eamonxg/luci-theme-devkit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared mechanism for eamonxg's LuCI themes: the theme-neutral same-document router, its page-scoped patch loader, and the Vite plugin that ships them as resources/router-<theme>.js.",
   "keywords": [
     "openwrt",

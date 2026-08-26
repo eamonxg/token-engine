@@ -32,7 +32,7 @@ docs/router.md        design, invariants, measurements
 | `#maincontent` (focus target, `tabindex="-1"`), `#tabmenu`, and the region between `#tabmenu` and a trailing `<footer>` child | `header.ut` / `footer.ut` |
 | styles for `#luci-nav-progress`, `#luci-nav-status` (`sr-only`), `.view-staging`, `#view.view-leaving` | theme CSS |
 | `L.require('router-<name>')` from the footer, after the menu module, when `window.navigation` exists | `footer.ut` |
-| a `document` listener for `luci-navigate` that re-marks the active item, tabs and breadcrumb and closes drawers/palettes; optionally `luci-navigated` | `menu-<name>.js` |
+| a menu module named `menu-<theme>` (theme = `basename(L.env.media)`) exposing optional `syncRoute()` and `closeSurfaces()` — the router derives the name, requires it, and calls them on each navigation; no listener to write | `menu-<name>.js` |
 | JS patches registering `window.luciPatches[stem] = { mount, unmount }` and mounting once at evaluation | `patches/*.js` |
 
 `luci-navigate` fires after the outgoing view is torn down, with `L.env`
@@ -60,9 +60,9 @@ the router's own and identical for every theme.
    `#<name>-nav-status|progress` → `#luci-nav-*`, `window.<name>.patches` →
    `window.luciPatches`, `dataset.<name>Started` → `dataset.luciStarted` —
    in `header.ut`, the CSS, `patches/*.js`, the bench harness and the docs.
-5. `menu-<name>.js`: replace the router's direct calls with
-   `document.addEventListener("luci-navigate", () => { this.closeSurfaces(); this.syncRoute(); })`
-   (or whatever the two methods are called there).
+5. `menu-<name>.js`: keep `syncRoute()` and `closeSurfaces()` — the router
+   finds the module as `menu-<basename(L.env.media)>` and calls them itself;
+   no navigate listener is added.
 6. `pnpm test && pnpm build`; the built `resources/router-<name>.js` replaces
    the theme's own. Verify on a device with the theme's `bench-router.mjs`.
 
