@@ -2,8 +2,14 @@ name: Publish to npm
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["tokens-v*", "devkit-v*"]
   workflow_dispatch:
+    inputs:
+      package:
+        description: Package to publish
+        type: choice
+        options: [tokens, devkit]
+        required: true
 
 jobs:
   publish:
@@ -11,25 +17,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check tag matches package.json version
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Resolve the package from the tag (or the dispatch input)
+        id: pkg
+        shell: bash
         run: |
-          pkg="v$(node -p "require('./package.json').version")"
-          if [ "$GITHUB_REF_NAME" != "$pkg" ]; then
-            echo "::error::tag $GITHUB_REF_NAME != package.json $pkg"
+          pkg="${{ inputs.package }}"; ver=""
+          case "$GITHUB_REF_NAME" in
+            tokens-v*) pkg=tokens; ver="${GITHUB_REF_NAME#tokens-v}" ;;
+            devkit-v*) pkg=devkit; ver="${GITHUB_REF_NAME#devkit-v}" ;;
+          esac
+          [ -n "$pkg" ] || { echo "::error::no package selected"; exit 1; }
+          echo "dir=packages/$pkg" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v=$(node -p "require('./${{ steps.pkg.outputs.dir }}/package.json').version")
+          if [ "$v" != "${{ steps.pkg.outputs.ver }}" ]; then
+            echo "::error::tag version ${{ steps.pkg.outputs.ver }} != package.json $v"
             exit 1
           fi
-        shell: bash
+
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+          cache: pnpm
 
-      - run: npm install --no-package-lock
+      - run: pnpm install --frozen-lockfile
 
-      - run: npm test
+      - run: pnpm --filter ./${{ steps.pkg.outputs.dir }} test
 
-      - run: npm publish --access public
+      # A version published from a workstation makes the tag push a no-op here.
+      - name: Publish unless this version is already on the registry
+        shell: bash
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already published"; exit 0
+          fi
+          npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

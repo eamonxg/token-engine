@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+
+# esbuild's install script fetches its platform binary; tokens' build.mjs needs it.
+onlyBuiltDependencies:
+  - esbuild
