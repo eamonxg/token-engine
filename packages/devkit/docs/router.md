@@ -631,7 +631,8 @@ already 0-byte cache hits.
   (alias chain, nested firstchild, weights, ineligible, unsatisfied,
   wildcard args, cycle); URL → segments; patch prefix matching; pragma scan
   on a minified head; readonly folding; expiry signals; the same-URL reload
-  rule; node css of the resolved leaf; the contract check.
+  rule; node css of the resolved leaf; the contract check; the template
+  loader staying reachable after `initialRoute()`.
 - Device (`.claude/skills/aurora-performance/scripts/bench-router.mjs`, CDP):
   1. full walk of every clickable node in each nav mode, each compared
      against a real full load of the same URL — `data-page`,

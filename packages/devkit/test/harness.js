@@ -17,10 +17,11 @@ export function loadRouter({
   tree,
   scriptname = "/cgi-bin/luci",
   extensions = false,
+  location = "https://r/cgi-bin/luci/admin/status/overview",
   document: doc,
 } = {}) {
   const window = {
-    location: new URL("https://r/cgi-bin/luci/admin/status/overview"),
+    location: new URL(location),
     L: {
       env: {
         scriptname,

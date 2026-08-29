@@ -361,20 +361,47 @@ test("titles follow whatever format the header used, in either order", () => {
   });
 
   const suffix = loadRouter({ tree, document: withTitle("Overview - router1") });
-  suffix.template = suffix.titleTemplate({ title: "Overview" });
+  suffix.titleFormat = suffix.titleTemplate({ title: "Overview" });
   assert.equal(suffix.title({ title: "Logs" }), "Logs - router1");
   assert.equal(suffix.title({}), "router1");
 
   const prefix = loadRouter({ tree, document: withTitle("router1 | Overview") });
-  prefix.template = prefix.titleTemplate({ title: "Overview" });
+  prefix.titleFormat = prefix.titleTemplate({ title: "Overview" });
   assert.equal(prefix.title({ title: "Logs" }), "router1 | Logs");
   assert.equal(prefix.title({}), "router1");
 
   // A title the document does not contain leaves the document alone.
   const unknown = loadRouter({ tree, document: withTitle("router1") });
-  unknown.template = unknown.titleTemplate({ title: "Overview" });
-  assert.equal(unknown.template, null);
+  unknown.titleFormat = unknown.titleTemplate({ title: "Overview" });
+  assert.equal(unknown.titleFormat, null);
   assert.equal(unknown.title({ title: "Logs" }), "router1");
+});
+
+test("initialRoute() keeps the template() shell loader reachable", async () => {
+  // Overview is a template node, serviced through template(r) on hover and
+  // on navigate; the title format initialRoute() stores must not shadow it.
+  const doc = {
+    title: "",
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  const location = "https://r/cgi-bin/luci/admin/system/admin";
+  const router = loadRouter({ tree, location, document: doc });
+  doc.title = `${router.route(location).node.title} - router1`;
+  router.seen = new Set();
+
+  const current = router.initialRoute();
+  assert.equal(current.className, "view.system.admin");
+  assert.equal(router.titleFormat, "\0 - router1");
+  assert.equal(router.title({ title: "Logs" }), "Logs - router1");
+  assert.equal(typeof router.template, "function");
+
+  const shell = { className: "view.status.index", nodes: [], scripts: [] };
+  router.templates = new Map([["admin_status/index", shell]]);
+  const r = router.route("https://r/cgi-bin/luci/admin/status/overview");
+  assert.equal(r.template, "admin_status/index");
+  assert.equal(await router.template(r), shell);
 });
 
 test("theme hooks are document events carrying the resolved route", () => {

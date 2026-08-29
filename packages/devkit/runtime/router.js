@@ -423,7 +423,7 @@ return baseclass.extend({
   },
 
   title(node) {
-    const t = this.template;
+    const t = this.titleFormat;
     if (!t) return document.title;
     if (node.title) return t.replace(TITLE_SLOT, _(node.title));
     return t.replace(TITLE_SEPARATOR, "").replace(TITLE_SLOT, "");
@@ -605,7 +605,8 @@ return baseclass.extend({
       current.className = shell.className;
     }
     this.seen.add(current.className);
-    this.template = this.titleTemplate(current.node);
+    // Own field: `template` is the shell loader below and `r.template` a path.
+    this.titleFormat = this.titleTemplate(current.node);
     return current;
   },
 
