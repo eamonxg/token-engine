@@ -123,11 +123,109 @@ test("nested firstchild resolves through the whole descent", () => {
   assert.equal(r.className, null);
   assert.equal(r.template, "admin_status/index");
   assert.deepEqual(r.path, ["admin", "status", "overview"]);
-  router.templates = new Map([["admin_status/index", {}]]);
+  router.templates = new Map([[r.shellKey, {}]]);
   assert.equal(
     router.route("https://r/cgi-bin/luci/").template,
     "admin_status/index",
   );
+});
+
+test("parameterized templates stay MPA even when their plain shell is cached", () => {
+  const t = structuredClone(tree);
+  t.children.admin.children.status.children.overview.wildcard = true;
+  const router = loadRouter({ tree: t });
+  const base = "https://r/cgi-bin/luci/admin/status/overview";
+  const plain = router.route(base, { intent: true });
+  router.templates = new Map([[plain.shellKey, {}]]);
+
+  for (const url of [
+    `${base}?action=refresh`,
+    `${base}/device`,
+    `${base}/device?x=1`,
+  ]) {
+    assert.equal(router.route(url), null, url);
+    assert.equal(router.route(url, { intent: true }), null, url);
+  }
+  assert.equal(router.route(base).template, "admin_status/index");
+  assert.equal(router.route(`${base}#tab`).shellKey, plain.shellKey);
+  // View parameters only affect the eventual view, never a speculative CGI.
+  assert.equal(
+    router.route("https://r/cgi-bin/luci/admin/system/admin?x=1", {
+      intent: true,
+    }).className,
+    "view.system.admin",
+  );
+  assert.equal(
+    router.route("https://r/cgi-bin/luci/admin/system/wild/device?x=1", {
+      intent: true,
+    }).className,
+    "view.system.wild",
+  );
+});
+
+test("template shells and rejection markers are isolated by requested pathname", async () => {
+  const t = structuredClone(tree);
+  t.children.admin.children.status.children.other = {
+    title: "Other",
+    satisfied: true,
+    action: { type: "template", path: "admin_status/index" },
+  };
+  t.children.admin.children.status.children.shortcut = {
+    title: "Shortcut",
+    satisfied: true,
+    action: { type: "alias", path: "admin/status/overview" },
+  };
+  const router = loadRouter({ tree: t });
+  const base = "https://r/cgi-bin/luci/admin/status/";
+  const overview = router.route(`${base}overview`, { intent: true });
+  const original = { className: "view.status.index" };
+  router.templates = new Map([[overview.shellKey, original]]);
+
+  for (const path of ["other", "shortcut"]) {
+    assert.equal(router.route(base + path), null, path);
+    const r = router.route(base + path, { intent: true });
+    assert.equal(r.template, overview.template);
+    assert.notEqual(r.shellKey, overview.shellKey);
+    router.unservable = new Set([overview.shellKey]);
+    assert.ok(router.route(base + path, { intent: true }), path);
+    const ownShell = { className: "view.status.other" };
+    router.templates.set(r.shellKey, ownShell);
+    assert.equal(await router.template(router.route(base + path)), ownShell);
+    assert.equal(await router.template(overview), original);
+  }
+});
+
+test("a parameterized initial template cannot seed a reusable shell", () => {
+  const router = loadRouter({
+    tree,
+    location: "https://r/cgi-bin/luci/admin/status/overview?filter=custom",
+  });
+  router.region = () => {
+    throw new Error("must not inspect the parameterized shell");
+  };
+  assert.equal(router.initialRoute(), null);
+  assert.equal(router.templates, undefined);
+});
+
+test("the initial template seeds only its own URL", async () => {
+  const router = loadRouter({
+    tree,
+    document: { title: "Overview - router1" },
+  });
+  router.seen = new Set();
+  router.region = () => ({
+    nodes: [
+      {
+        nodeName: "SCRIPT",
+        textContent: "ui.instantiateView('status/index')",
+      },
+    ],
+  });
+  const current = router.initialRoute();
+  const r = router.route("https://r/cgi-bin/luci/admin/status/overview");
+  assert.equal(current.className, "view.status.index");
+  assert.equal((await router.template(r)).className, current.className);
+  assert.equal(router.templates.size, 1);
 });
 
 test("firstchild ignores untitled children", () => {
@@ -207,6 +305,474 @@ test("module dependencies are read from a minified one-line head", () => {
     "network",
   ]);
   assert.deepEqual(router.moduleDeps("(function(){'require x'})()"), []);
+});
+
+test("module prewarm reads commented directives without scanning the body", () => {
+  const router = loadRouter({ tree });
+  const source = `/* SPDX-License-Identifier: GPL-2.0-only */
+    'use strict'; // a source module can be served without minification
+    'require view'; /* shared data */ 'require network';
+    'require tools.widgets as widgets';
+    return view.extend({ load() { return 'require fake'; } });`;
+
+  assert.deepEqual(router.moduleDeps(source), [
+    "view",
+    "network",
+    "tools.widgets",
+  ]);
+  assert.deepEqual(router.moduleDeps("const s = 'require fake';"), []);
+  assert.deepEqual(router.moduleDeps(`"unrelated"; "require fake";`), []);
+  assert.deepEqual(
+    router.moduleDeps(`"require network as 1invalid"; "require fs";`),
+    [],
+  );
+  assert.deepEqual(
+    router.moduleDeps(
+      `"require ../outside"; "require network?x"; "require valid-name";`,
+    ),
+    ["valid-name"],
+  );
+});
+
+function warmRouter(options) {
+  return Object.assign(loadRouter(options), {
+    seen: new Set(),
+    warmed: new Map(),
+    warmQueue: [],
+    warmActive: 0,
+    warmEpoch: 0,
+  });
+}
+
+async function settleWarmQueue(router) {
+  for (let i = 0; i < 20 && (router.warmActive || router.warmQueue.length); i++)
+    await new Promise(setImmediate);
+  assert.equal(router.warmActive, 0);
+  assert.equal(router.warmQueue.length, 0);
+}
+
+test("prewarm traverses flat and dotted assets without evaluating modules", async () => {
+  const requests = [];
+  const sources = {
+    "view.system.admin": `"require view"; "require baseclass"; "require dom";
+      "require poll"; "require request"; "require session";
+      "require form"; "require fs"; "require network";
+      "require tools.widgets"; "require view.status.already";
+      throw new Error('prewarm must never evaluate a module');`,
+    fs: '"require rpc"; return {};',
+    network: '"require uci"; return {};',
+    "tools.widgets": '"require network"; return {};',
+    uci: '"require rpc"; return {};',
+  };
+  const router = warmRouter({
+    runtime: { form: {}, rpc: {} },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      const name = url
+        .replace("/luci-static/resources/", "")
+        .replace(/\.js\?v=1$/, "")
+        .replaceAll("/", ".");
+      assert.ok(Object.hasOwn(sources, name), name);
+      return { ok: true, text: async () => sources[name] };
+    },
+  });
+  router.seen.add("view.status.already");
+
+  await router.warm("view.system.admin");
+  await settleWarmQueue(router);
+
+  assert.deepEqual(requests.map(({ url }) => url).sort(), [
+    "/luci-static/resources/fs.js?v=1",
+    "/luci-static/resources/network.js?v=1",
+    "/luci-static/resources/tools/widgets.js?v=1",
+    "/luci-static/resources/uci.js?v=1",
+    "/luci-static/resources/view/system/admin.js?v=1",
+  ]);
+  assert.ok(
+    requests.every(
+      ({ options }) =>
+        options.priority === "low" && options.credentials === "same-origin",
+    ),
+  );
+  await router.warm("view.system.admin");
+  assert.equal(requests.length, 5);
+});
+
+test("prewarm bounds concurrent downloads and shares pending requests", async () => {
+  const requests = [];
+  const responses = new Map();
+  const router = warmRouter({
+    fetch: (url) => {
+      requests.push(url);
+      return new Promise((resolve) => responses.set(url, resolve));
+    },
+  });
+  const first = router.warm("view.first");
+  assert.equal(router.warm("view.first"), first);
+  const second = router.warm("view.second");
+  const third = router.warm("view.third");
+  assert.equal(requests.length, 2);
+  assert.equal(router.warmActive, 2);
+
+  responses.get(requests[0])({ ok: true, text: async () => "" });
+  await first;
+  assert.equal(requests.length, 3);
+  assert.equal(router.warmActive, 2);
+  responses.get(requests[1])({ ok: true, text: async () => "" });
+  responses.get(requests[2])({ ok: true, text: async () => "" });
+  await Promise.all([second, third]);
+  assert.equal(router.warmActive, 0);
+});
+
+test("a pending source-only prewarm can expand once, including cyclic dependencies", async () => {
+  const requests = [];
+  let resolveRoot;
+  const router = warmRouter({
+    fetch: (url) => {
+      requests.push(url);
+      return url.includes("/view/graph.js")
+        ? new Promise((resolve) => (resolveRoot = resolve))
+        : Promise.resolve({
+            ok: true,
+            text: async () => '"require view.graph";',
+          });
+    },
+  });
+  const shallow = router.warm("view.graph", false);
+  assert.equal(router.warm("view.graph"), shallow);
+  resolveRoot({ ok: true, text: async () => '"require network";' });
+  await shallow;
+  await settleWarmQueue(router);
+  assert.deepEqual(requests, [
+    "/luci-static/resources/view/graph.js?v=1",
+    "/luci-static/resources/network.js?v=1",
+  ]);
+  await router.warm("view.graph");
+  await router.warm("network");
+  assert.equal(requests.length, 2);
+});
+
+test("a blocked dependency expansion remains available after navigation", async () => {
+  let resolveRoot;
+  const requests = [];
+  const router = warmRouter({
+    fetch: (url) => {
+      requests.push(url);
+      return url.includes("/view/graph.js")
+        ? new Promise((resolve) => (resolveRoot = resolve))
+        : Promise.resolve({ ok: true, text: async () => "" });
+    },
+  });
+  const pending = router.warm("view.graph");
+  router.pending = 1;
+  resolveRoot({ ok: true, text: async () => '"require network";' });
+  await pending;
+  assert.equal(requests.length, 1);
+  assert.notEqual(
+    router.warmed.get("view.graph").expandedEpoch,
+    router.warmEpoch,
+  );
+  router.pending = 0;
+  await router.warm("view.graph");
+  await settleWarmQueue(router);
+  assert.equal(requests.length, 2);
+});
+
+test("failed speculative downloads remain retryable", async () => {
+  let requests = 0;
+  const router = warmRouter({
+    fetch: async () => {
+      requests++;
+      if (requests === 1) throw new Error("offline");
+      return { ok: requests > 2, text: async () => "" };
+    },
+  });
+
+  await router.warm("view.retry");
+  assert.equal(router.warmed.has("view.retry"), false);
+  await router.warm("view.retry");
+  assert.equal(router.warmed.has("view.retry"), false);
+  await router.warm("view.retry");
+  assert.equal(router.warmed.has("view.retry"), true);
+  await router.warm("view.retry");
+  assert.equal(requests, 3);
+});
+
+test("a later root intent retries failed descendants without refetching successful sources", async () => {
+  const requests = [];
+  let networkRequests = 0;
+  const router = warmRouter({
+    fetch: async (url) => {
+      requests.push(url);
+      if (url.includes("/view/graph.js"))
+        return { ok: true, text: async () => '"require network";' };
+      if (++networkRequests === 1) throw new Error("temporary failure");
+      return { ok: true, text: async () => '"require view.graph";' };
+    },
+  });
+  await router.warm("view.graph");
+  await settleWarmQueue(router);
+  assert.equal(networkRequests, 1);
+  assert.equal(router.warmed.has("network"), false);
+
+  await router.warm("view.graph");
+  await settleWarmQueue(router);
+  assert.equal(networkRequests, 2);
+  assert.equal(
+    requests.filter((url) => url.includes("/view/graph.js")).length,
+    1,
+  );
+  await router.warm("view.graph");
+  await settleWarmQueue(router);
+  assert.equal(requests.length, 3);
+});
+
+test("a later root intent retries a descendant discarded during navigation", async () => {
+  const requests = [];
+  const responses = new Map();
+  const router = warmRouter({
+    fetch: (url) => {
+      const name = url
+        .replace("/luci-static/resources/", "")
+        .replace(/\.js\?v=1$/, "");
+      requests.push(name);
+      if (name === "view/graph")
+        return Promise.resolve({
+          ok: true,
+          text: async () =>
+            '"require data.first"; "require data.second"; "require data.retry";',
+        });
+      if (name === "data/retry")
+        return Promise.resolve({
+          ok: true,
+          text: async () => '"require view.graph";',
+        });
+      return new Promise((resolve) => responses.set(name, resolve));
+    },
+  });
+  await router.warm("view.graph");
+  assert.deepEqual(requests, ["view/graph", "data/first", "data/second"]);
+  assert.equal(router.warmQueue.length, 1);
+  router.pending = 1;
+  responses.get("data/first")({ ok: true, text: async () => "" });
+  responses.get("data/second")({ ok: true, text: async () => "" });
+  await settleWarmQueue(router);
+  assert.equal(router.warmed.has("data.retry"), false);
+  assert.equal(router.warmEpoch, 1);
+
+  router.pending = 0;
+  await router.warm("view.graph");
+  await settleWarmQueue(router);
+  assert.deepEqual(requests, [
+    "view/graph",
+    "data/first",
+    "data/second",
+    "data/retry",
+  ]);
+  await router.warm("view.graph");
+  assert.equal(requests.length, 4);
+});
+
+test("a stalled prewarm times out and releases its download slot", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let requests = 0;
+  const router = warmRouter({
+    fetch: (_url, { signal }) => {
+      requests++;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    },
+  });
+  const first = router.warm("view.first");
+  const second = router.warm("view.second");
+  const third = router.warm("view.third");
+  assert.equal(requests, 2);
+
+  t.mock.timers.tick(5000);
+  await Promise.all([first, second]);
+  assert.equal(requests, 3);
+  t.mock.timers.tick(5000);
+  await third;
+  assert.equal(router.warmActive, 0);
+  assert.equal(router.warmed.size, 0);
+});
+
+test("queued prewarms yield to navigation and skip newly loaded modules", async () => {
+  for (const mode of ["navigation", "loaded"]) {
+    const responses = [];
+    const router = warmRouter({
+      fetch: () => new Promise((resolve) => responses.push(resolve)),
+    });
+    const first = router.warm("view.first");
+    const second = router.warm("view.second");
+    const third = router.warm("view.third");
+    if (mode === "navigation") router.pending = 1;
+    else router.seen.add("view.third");
+    responses[0]({ ok: true, text: async () => "" });
+    responses[1]({ ok: true, text: async () => "" });
+
+    await Promise.all([first, second, third]);
+    assert.equal(responses.length, 2, mode);
+    assert.equal(router.warmActive, 0, mode);
+    assert.equal(router.warmEpoch, mode === "navigation" ? 1 : 0, mode);
+  }
+});
+
+test("prewarm respects hidden tabs, expired sessions and constrained connections", async () => {
+  for (const options of [
+    { document: { hidden: true } },
+    { navigator: { connection: { saveData: true } } },
+    { navigator: { connection: { effectiveType: "slow-2g" } } },
+    { navigator: { connection: { effectiveType: "2g" } } },
+    { expired: true },
+  ]) {
+    let requests = 0;
+    const router = warmRouter({ ...options, fetch: () => requests++ });
+    router.expired = options.expired;
+    await router.warm("view.system.admin");
+    assert.equal(requests, 0);
+  }
+});
+
+test("prewarm never fetches non-module URLs", async () => {
+  let requests = 0;
+  const router = warmRouter({ fetch: () => requests++ });
+  for (const name of [
+    null,
+    undefined,
+    "",
+    "../outside",
+    "view/unsafe",
+    "view..unsafe",
+    "network?x",
+    "network#x",
+    "https://other/module",
+  ])
+    await router.warm(name);
+  assert.equal(requests, 0);
+});
+
+test("hover warms only the source until dwell, then promotes its cached dependencies", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let requests = 0;
+  const router = warmRouter({
+    tree,
+    fetch: async (url) => {
+      requests++;
+      return {
+        ok: true,
+        text: async () => (url.includes("/view/") ? '"require network";' : ""),
+      };
+    },
+  });
+  const link = {
+    href: "https://r/cgi-bin/luci/admin/system/admin",
+    contains: (node) => node?.inside === true,
+    hasAttribute: () => false,
+  };
+  const target = { closest: () => link };
+  router.onIntent({ type: "pointerover", target });
+  assert.equal(requests, 1);
+  await settleWarmQueue(router);
+  assert.equal(requests, 1);
+  router.onIntent({ type: "pointerover", target: { closest: () => null } });
+  t.mock.timers.tick(90);
+  assert.equal(requests, 1);
+
+  router.onIntent({ type: "pointerover", target });
+  t.mock.timers.tick(64);
+  assert.equal(requests, 1);
+  router.onIntent({
+    type: "pointerover",
+    target,
+    relatedTarget: { inside: true },
+  });
+  t.mock.timers.tick(1);
+  assert.equal(requests, 2);
+  await settleWarmQueue(router);
+});
+
+test("a quick click preserves only the hovered source and starts no template request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let requests = 0;
+  const router = warmRouter({
+    tree,
+    fetch: async () => {
+      requests++;
+      return { ok: true, text: async () => '"require network";' };
+    },
+  });
+
+  for (const path of ["admin/system/admin", "admin/status/overview"]) {
+    const link = {
+      href: `https://r/cgi-bin/luci/${path}`,
+      contains: () => false,
+      hasAttribute: () => false,
+      matches: (selector) => {
+        assert.equal(selector, ":focus-visible");
+        return false;
+      },
+    };
+    const target = { closest: () => link };
+    router.onIntent({ type: "pointerover", target });
+    t.mock.timers.tick(20);
+    router.onIntent({ type: "pointerdown", target });
+    router.onIntent({ type: "focusin", target });
+    t.mock.timers.tick(100);
+    await settleWarmQueue(router);
+    assert.equal(requests, 1, path);
+  }
+});
+
+test("template preparation always waits for dwell", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const router = warmRouter({ tree });
+  let prepared = 0;
+  router.template = async () => {
+    prepared++;
+    return null;
+  };
+  const link = {
+    href: "https://r/cgi-bin/luci/admin/status/overview",
+    contains: () => false,
+    hasAttribute: () => false,
+    matches: () => true,
+  };
+  const target = { closest: () => link };
+  for (const type of ["pointerover", "focusin"]) {
+    const before = prepared;
+    router.onIntent({ type, target });
+    t.mock.timers.tick(64);
+    assert.equal(prepared, before);
+    t.mock.timers.tick(1);
+    assert.equal(prepared, before + 1);
+  }
+});
+
+test("visible keyboard focus prewarms immediately without a hover", async () => {
+  let requests = 0;
+  const router = warmRouter({
+    tree,
+    fetch: async () => {
+      requests++;
+      return { ok: true, text: async () => "" };
+    },
+  });
+  const link = {
+    href: "https://r/cgi-bin/luci/admin/system/admin",
+    hasAttribute: () => false,
+    matches: (selector) => {
+      assert.equal(selector, ":focus-visible");
+      return true;
+    },
+  };
+  const target = { closest: () => link };
+  router.onIntent({ type: "focusin", target });
+  assert.equal(requests, 1);
+  await settleWarmQueue(router);
+  router.onIntent({ type: "focusin", target });
+  assert.equal(requests, 1);
 });
 
 // dispatcher.uc folds every depends.acl along the dispatch path into one
@@ -302,7 +868,10 @@ test("a navigation to the document's own URL is a reload, not a swap", () => {
   assert.equal(router.reloads(here), true);
   assert.equal(router.reloads(`${here}#tab`), true);
   assert.equal(router.reloads(`${here}?x=1`), false);
-  assert.equal(router.reloads("https://r/cgi-bin/luci/admin/status/logs"), false);
+  assert.equal(
+    router.reloads("https://r/cgi-bin/luci/admin/status/logs"),
+    false,
+  );
 });
 
 test("a menu.d node css is served for the resolved leaf only", () => {
@@ -360,12 +929,18 @@ test("titles follow whatever format the header used, in either order", () => {
     addEventListener: () => {},
   });
 
-  const suffix = loadRouter({ tree, document: withTitle("Overview - router1") });
+  const suffix = loadRouter({
+    tree,
+    document: withTitle("Overview - router1"),
+  });
   suffix.titleFormat = suffix.titleTemplate({ title: "Overview" });
   assert.equal(suffix.title({ title: "Logs" }), "Logs - router1");
   assert.equal(suffix.title({}), "router1");
 
-  const prefix = loadRouter({ tree, document: withTitle("router1 | Overview") });
+  const prefix = loadRouter({
+    tree,
+    document: withTitle("router1 | Overview"),
+  });
   prefix.titleFormat = prefix.titleTemplate({ title: "Overview" });
   assert.equal(prefix.title({ title: "Logs" }), "router1 | Logs");
   assert.equal(prefix.title({}), "router1");
@@ -398,7 +973,10 @@ test("initialRoute() keeps the template() shell loader reachable", async () => {
   assert.equal(typeof router.template, "function");
 
   const shell = { className: "view.status.index", nodes: [], scripts: [] };
-  router.templates = new Map([["admin_status/index", shell]]);
+  const intent = router.route("https://r/cgi-bin/luci/admin/status/overview", {
+    intent: true,
+  });
+  router.templates = new Map([[intent.shellKey, shell]]);
   const r = router.route("https://r/cgi-bin/luci/admin/status/overview");
   assert.equal(r.template, "admin_status/index");
   assert.equal(await router.template(r), shell);
@@ -420,7 +998,12 @@ test("theme hooks are document events carrying the resolved route", () => {
   assert.equal(events.length, 1);
   assert.equal(events[0].type, "luci-navigate");
   assert.deepEqual(events[0].detail.request, ["admin", "status", "logs"]);
-  assert.deepEqual(events[0].detail.path, ["admin", "status", "logs", "syslog"]);
+  assert.deepEqual(events[0].detail.path, [
+    "admin",
+    "status",
+    "logs",
+    "syslog",
+  ]);
   assert.deepEqual(events[0].detail.segs, ["admin", "status", "realtime"]);
   assert.equal(events[0].detail.className, "view.status.logs.syslog");
   assert.equal(events[0].detail.node.title, "status/logs/syslog");

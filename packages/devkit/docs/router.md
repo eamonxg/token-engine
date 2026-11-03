@@ -338,6 +338,13 @@ document. Its status include modules are singletons carrying
 `oneshot`/`hide` state that a full load would reset — verified against a
 real full load, not against expectation.
 
+Template URLs with a query string or wildcard arguments remain full-page
+loads and are never fetched on intent. Shells, pending requests and
+unservable markers are scoped to both the template name and the requested
+pathname: two menu entries or aliases using the same template may render
+different server-side content. Each plain URL must establish its own shell.
+This restriction does not affect static prewarming of ordinary view modules.
+
 ## The navigation procedure
 
 `intercept({ handler, focusReset: 'manual', scroll: 'after-transition' })`,
@@ -592,20 +599,41 @@ with a real corpus of self-styling view pages.
 
 ## Module prewarm on hover
 
-Entering (`pointerover`/`focusin`/`pointerdown`) a link to a serviceable
-node `fetch()`es its view module with `priority: 'low'` — not `require()`,
-which would render it. The URL is built byte-for-byte as `LuCI.require()`
+Entering a view link immediately `fetch()`es only its static source with
+`priority: 'low'` — not `require()`, which would render it. Remaining over
+the link for 65 ms promotes that same request to a dependency walk; visible
+keyboard focus can request the full walk immediately. Parsed dependencies
+are retained, so promotion works whether the source is still downloading or
+already cached. Each module's dependencies are expanded at most once per
+prewarm epoch, and cycles terminate. A temporarily blocked expansion can be
+requested again.
+
+Crossing another item cancels the pending expansion, and moves between the
+icon and label of the same link do not restart the dwell timer. `pointerdown`
+only cancels the timer; it does not start another download. Mouse-generated
+`focusin` is ignored unless the link matches `:focus-visible`. Template CGI
+requests always wait for the 65 ms dwell instead of taking the source-only
+shortcut. A quick click can reuse the hovered view's source without starting
+its speculative dependency graph. The URL is built byte-for-byte as `LuCI.require()`
 builds it (`<base_url>/<name with . → />.js?v=<resource_version>`) or it
 misses the HTTP cache. The walk is transitive: the fetched body's **first
-4 KB** is scanned for the leading run of `'require x'` string literals with
-a regex that is **not** line-anchored (shipped files are minified onto one
-line), and dotted
-names are warmed the same way; dotless names are either luci-base's file-less
-built-ins (`view`, `baseclass`, `dom`, `poll`, `request`, `session`) or flat
-libraries the chrome has already loaded, so they are declined outright.
-Deduplicated per class name; stops once a navigation to that link has
-committed. Cold navigations are the only place this shows; warm ones are
-already 0-byte cache hits.
+4 KB** is scanned for the leading run of `'require x'` string literals,
+including aliases, comments and minified one-line directives. Both flat
+(`network`, `fs`, `uci`, `form`) and dotted module names are followed. Only
+luci-base's six file-less built-ins (`view`, `baseclass`, `dom`, `poll`,
+`request`, `session`) and instances already attached to `L` are skipped.
+
+At most two background downloads run concurrently, leaving room for the
+view's data requests. Duplicate intents share a pending request. Failed
+assets and queued work discarded during navigation advance the epoch, so
+the next intent can traverse cached parents again and retry missing
+descendants without refetching successful sources. This does not schedule
+an automatic retry loop. A 5-second abort timeout releases stalled slots. Queued
+work rechecks whether the module was loaded meanwhile. Hidden tabs,
+expired sessions, Save-Data, 2G connections and an active navigation start
+no new prewarm requests. The navigation itself never waits for speculative
+downloads: normal LuCI loading remains authoritative. Cold navigations are
+the only place this shows; warm ones are already 0-byte cache hits.
 
 ## What is deliberately not done
 

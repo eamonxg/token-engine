@@ -18,6 +18,9 @@ const NODE_CSS_ATTR = "data-luci-node-css";
 const SHELL_ATTR = "data-luci-shell";
 // A navigation shorter than this stays silent; longer ones show the top bar.
 const PROGRESS_DELAY = 150;
+const INTENT_DELAY = 65;
+const WARM_CONCURRENCY = 2;
+const WARM_TIMEOUT = 5000;
 const INSTANTIATE = /instantiateView\(\s*['"]([^'"]+)['"]/;
 const TITLE_SLOT = "\0";
 
@@ -132,13 +135,37 @@ function viewClass(action) {
   return null;
 }
 
-const PRAGMA_HEAD = /^(?:\s*["'](?:use strict|require\s[^"']+)["'];)+/;
-const PRAGMA = /["']require\s+([^\s"']+)/g;
+// These classes live inside luci.js and have no standalone asset. Other
+// dotless names (network, fs, form, uci, ...) are real modules too.
+const BUILTIN_MODULES = new Set([
+  "baseclass",
+  "dom",
+  "poll",
+  "request",
+  "session",
+  "view",
+]);
+// Prewarming only accepts LuCI's usual dotted asset names. Unusual names
+// remain loadable by LuCI itself; speculation must never build query URLs
+// or paths outside the module directory from a directive.
+const MODULE_NAME = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/;
+const PRAGMA =
+  /(?:\s|;|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(["'])(use[ \t]+strict|require[ \t]+[^"'\r\n]+)\1/y;
 
 function pragmaDeps(source) {
-  const head = source.slice(0, 4096).match(PRAGMA_HEAD)?.[0] ?? "";
+  const head = source.slice(0, 4096);
+  const deps = [];
+  PRAGMA.lastIndex = 0;
+  for (let m; (m = PRAGMA.exec(head)); ) {
+    const dep = /^require[ \t]+(\S+)(?:[ \t]+as[ \t]+[a-zA-Z_]\S*)?$/.exec(
+      m[2],
+    );
+    if (dep) {
+      if (MODULE_NAME.test(dep[1])) deps.push(dep[1]);
+    } else if (!/^use[ \t]+strict$/.test(m[2])) break;
+  }
 
-  return [...head.matchAll(PRAGMA)].map((m) => m[1]);
+  return deps;
 }
 
 const moduleUrl = (name) =>
@@ -162,7 +189,10 @@ return baseclass.extend({
 
     this.gen = 0;
     this.seen = new Set();
-    this.warmed = new Set();
+    this.warmed = new Map();
+    this.warmQueue = [];
+    this.warmActive = 0;
+    this.warmEpoch = 0;
     this.inflight = Promise.resolve();
     this.intervals = new Set();
     this.scrolls = new Map();
@@ -505,29 +535,45 @@ return baseclass.extend({
     const action = actionOf(resolved.node, resolved.args);
     const className = viewClass(action);
     const path = action?.path;
+    const target =
+      action?.type === "template" ? new URL(url, window.location.href) : null;
+    // Parameterized templates may perform server work or render a different
+    // shell. Even aliases sharing a template can observe a different path.
+    const shellKey = target && `${path}\0${target.pathname}`;
     const template =
-      action?.type === "template" &&
-      (intent ? !this.unservable?.has(path) : this.templates?.has(path));
+      target &&
+      !target.search &&
+      !resolved.args.length &&
+      (intent
+        ? !this.unservable?.has(shellKey)
+        : this.templates?.has(shellKey));
 
     return className || template
-      ? { segs, className, template: template && path, url, ...resolved }
+      ? {
+          segs,
+          className,
+          template: template && path,
+          shellKey,
+          url,
+          ...resolved,
+        }
       : null;
   },
 
-  // Fetch a template page once per document and keep the content region the
+  // Fetch a template URL once per document and keep the content region the
   // server rendered — the page's own helper scripts, <h2>, Lua includes —
   // instead of re-implementing them by hand. Not a view shell → remembered
   // as unservable so it is not fetched again this document.
   template(r) {
     this.templates ??= new Map();
-    if (this.templates.has(r.template))
-      return Promise.resolve(this.templates.get(r.template));
-    // One request per template per document, however many intent events
-    // (pointerover, pointerdown, focusin) arrive before it resolves.
+    if (this.templates.has(r.shellKey))
+      return Promise.resolve(this.templates.get(r.shellKey));
+    // One request per template URL per document, however many intent events
+    // (pointerover, keyboard focusin) arrive before it resolves.
     this.templateLoads ??= new Map();
-    if (!this.templateLoads.has(r.template))
+    if (!this.templateLoads.has(r.shellKey))
       this.templateLoads.set(
-        r.template,
+        r.shellKey,
         fetch(r.url, { credentials: "same-origin" })
           .then((res) => res.text())
           .then((html) => {
@@ -540,12 +586,12 @@ return baseclass.extend({
             for (let n = start?.nextSibling; n && n !== end; n = n.nextSibling)
               nodes.push(n);
 
-            return this.rememberShell(r.template, nodes);
+            return this.rememberShell(r.shellKey, nodes);
           })
-          .finally(() => this.templateLoads.delete(r.template)),
+          .finally(() => this.templateLoads.delete(r.shellKey)),
       );
 
-    return this.templateLoads.get(r.template);
+    return this.templateLoads.get(r.shellKey);
   },
 
   // Region nodes → { className, nodes, scripts }: inline scripts are split
@@ -600,7 +646,7 @@ return baseclass.extend({
       // The document IS the rendered template: keep its region as the shell
       // so a later visit needs no fetch.
       this.templates ??= new Map();
-      const shell = this.rememberShell(current.template, this.region().nodes);
+      const shell = this.rememberShell(current.shellKey, this.region().nodes);
       if (!shell) return null;
       current.className = shell.className;
     }
@@ -655,27 +701,140 @@ return baseclass.extend({
 
   onIntent(ev) {
     const a = ev.target?.closest?.("a[href]");
-    if (!a || a.target || a.hasAttribute("download")) return;
+    // pointerover bubbles from icons/labels inside the same link. Do not
+    // restart the dwell timer for those moves or scan the menu tree again.
+    if (ev.type === "pointerover" && a?.contains(ev.relatedTarget)) return;
+    clearTimeout(this.intentTimer);
+    // A press has no guaranteed lead over the demand request. Cancel the
+    // pending hover without starting a competing low-priority download.
+    if (
+      ev.type === "pointerdown" ||
+      !a ||
+      a.target ||
+      a.hasAttribute("download") ||
+      !this.canWarm()
+    )
+      return;
+    // Mouse presses also emit focusin. Only visible keyboard focus is an
+    // independent opportunity to prepare before the eventual activation.
+    if (ev.type === "focusin" && !a.matches(":focus-visible")) return;
 
     const r = this.route(a.href, { intent: true });
     if (!r) return;
-    if (r.template)
-      this.template(r)
-        .then((tpl) => tpl && this.warm(tpl.className))
-        .catch(() => {});
-    else if (!this.seen.has(r.className)) this.warm(r.className);
+    const prepare = () => {
+      if (!this.canWarm()) return;
+      if (r.template)
+        this.template(r)
+          .then((tpl) => tpl && this.warm(tpl.className))
+          .catch(() => {});
+      else this.warm(r.className);
+    };
+    // Start only the view's source on hover. Dwell or keyboard focus earns
+    // the dependency walk; a template CGI request always waits for intent.
+    if (ev.type === "pointerover" || r.template) {
+      if (!r.template) this.warm(r.className, false);
+      this.intentTimer = setTimeout(prepare, INTENT_DELAY);
+    } else prepare();
   },
 
-  warm(name) {
-    if (this.warmed.has(name)) return;
-    this.warmed.add(name);
-    fetch(moduleUrl(name), { priority: "low", credentials: "same-origin" })
-      .then((res) => (res.ok ? res.text() : ""))
-      .then((src) => {
-        for (const dep of pragmaDeps(src))
-          if (dep.includes(".")) this.warm(dep);
+  canWarm() {
+    const connection = navigator.connection;
+    return (
+      !this.expired &&
+      !this.pending &&
+      !document.hidden &&
+      !connection?.saveData &&
+      !/^(slow-)?2g$/.test(connection?.effectiveType ?? "")
+    );
+  },
+
+  moduleLoaded(name) {
+    // LuCI attaches loaded instances to L's prototype. Re-fetching those
+    // modules buys nothing, even when this router did not load them itself.
+    const loaded = name.split(".").reduce((o, key) => o?.[key], RT);
+    return BUILTIN_MODULES.has(name) || !!loaded || this.seen.has(name);
+  },
+
+  warm(name, expand = true) {
+    if (
+      typeof name !== "string" ||
+      !MODULE_NAME.test(name) ||
+      this.moduleLoaded(name) ||
+      !this.canWarm()
+    )
+      return Promise.resolve();
+    const cached = this.warmed.get(name);
+    if (cached) {
+      if (expand) {
+        cached.expand = true;
+        this.expandWarm(cached);
+      }
+      return cached.promise;
+    }
+
+    const entry = { name, expand };
+    entry.promise = new Promise((resolve) => (entry.finish = resolve));
+    this.warmed.set(name, entry);
+    this.warmQueue.push(entry);
+    this.drainWarmQueue();
+    return entry.promise;
+  },
+
+  expandWarm(entry) {
+    if (
+      !entry.expand ||
+      entry.expandedEpoch === this.warmEpoch ||
+      !entry.deps ||
+      !this.canWarm() ||
+      this.moduleLoaded(entry.name)
+    )
+      return;
+    // Mark before recursing so cycles terminate within an epoch. Failed or
+    // discarded descendants advance it, allowing a later intent to retry
+    // that graph without downloading its successful sources again.
+    entry.expandedEpoch = this.warmEpoch;
+    for (const dep of entry.deps) this.warm(dep);
+  },
+
+  drainWarmQueue() {
+    while (this.warmActive < WARM_CONCURRENCY && this.warmQueue.length) {
+      const entry = this.warmQueue.shift();
+      const { name, finish } = entry;
+      const loaded = this.moduleLoaded(name);
+      if (!this.canWarm() || loaded) {
+        if (!loaded) this.warmEpoch++;
+        this.warmed.delete(name);
+        finish();
+        continue;
+      }
+      this.warmActive++;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), WARM_TIMEOUT);
+      fetch(moduleUrl(name), {
+        priority: "low",
+        credentials: "same-origin",
+        signal: controller.signal,
       })
-      .catch(() => {});
+        .then((res) => {
+          if (!res.ok) throw new Error("module prewarm failed");
+          return res.text();
+        })
+        .then((src) => {
+          entry.deps = pragmaDeps(src);
+          this.expandWarm(entry);
+        })
+        // Speculative failures are silent and retryable on the next intent.
+        .catch(() => {
+          this.warmed.delete(name);
+          this.warmEpoch++;
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          this.warmActive--;
+          finish();
+          this.drainWarmQueue();
+        });
+    }
   },
 
   onNavigate(ev) {

@@ -19,6 +19,9 @@ export function loadRouter({
   extensions = false,
   location = "https://r/cgi-bin/luci/admin/status/overview",
   document: doc,
+  runtime = {},
+  fetch: fetchResource = globalThis.fetch,
+  navigator: connectionInfo = {},
 } = {}) {
   const window = {
     location: new URL(location),
@@ -29,6 +32,7 @@ export function loadRouter({
         resource_version: "1",
         media: "/luci-static/theme",
       },
+      ...runtime,
     },
   };
   const document = doc ?? {
@@ -48,6 +52,8 @@ export function loadRouter({
     "ui",
     "poll",
     "rpc",
+    "fetch",
+    "navigator",
     source,
   )(
     window,
@@ -58,6 +64,8 @@ export function loadRouter({
     {},
     {},
     {},
+    fetchResource,
+    connectionInfo,
   );
 
   router.tree = tree;

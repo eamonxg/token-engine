@@ -7,8 +7,17 @@ shares their colour model: **the mechanism lives here, the identity stays in
 the theme.** A theme keeps its name, media directory, menu module, templates,
 budgets and brand; it takes the machinery from this package.
 
-This first release carries the piece that had already been copied and had
-started to drift: the same-document router.
+## 0.3.2 — 2026-11-04
+
+- Prewarm the view source on hover, then expand both flat and dotted module
+  dependencies after sustained intent, without evaluating the modules.
+- Bound speculative downloads to two concurrent requests, recover failed
+  dependency graphs on the next intent, and yield to navigation or constrained
+  connections.
+- Keep parameterized template routes on full document navigation and isolate
+  reusable shells by pathname.
+- Support parallel menu/router startup in the themes and record browser
+  measurements with their limits in the repository's performance report.
 
 ## Layout
 
@@ -31,7 +40,7 @@ docs/router.md        design, invariants, measurements
 | `body[data-asset-version]` (`{# PKG_VERSION #}`) so links the router adds carry the same `?v=` | `header.ut` |
 | `#maincontent` (focus target, `tabindex="-1"`), `#tabmenu`, and the region between `#tabmenu` and a trailing `<footer>` child | `header.ut` / `footer.ut` |
 | styles for `#luci-nav-progress`, `#luci-nav-status` (`sr-only`), `.view-staging`, `#view.view-leaving` | theme CSS |
-| `L.require('router-<name>')` from the footer, after the menu module, when `window.navigation` exists | `footer.ut` |
+| `L.require('router-<name>')` from the footer, alongside the menu module, when `window.navigation` exists; the router waits for the shared menu internally | `footer.ut` |
 | a menu module named `menu-<theme>` (theme = `basename(L.env.media)`) exposing optional `syncRoute()` and `closeSurfaces()` — the router derives the name, requires it, and calls them on each navigation; no listener to write | `menu-<name>.js` |
 | JS patches registering `window.luciPatches[stem] = { mount, unmount }` and mounting once at evaluation | `patches/*.js` |
 
@@ -66,8 +75,24 @@ the router's own and identical for every theme.
 6. `pnpm test && pnpm build`; the built `resources/router-<name>.js` replaces
    the theme's own. Verify on a device with the theme's `bench-router.mjs`.
 
-The footer line does not change. When luci-base ships this router, the theme
+When luci-base ships this router, the theme
 changes `router-<name>` to `router` there and drops the plugin.
+
+Before publishing a changed devkit, rebuild both sibling themes reproducibly:
+
+```sh
+node packages/devkit/tools/build-local-themes.mjs
+# Or only one: node packages/devkit/tools/build-local-themes.mjs aurora
+```
+
+Run from this repository after installing its dependencies and the themes'
+dependencies. The helper restores each original installed package symlink;
+it does not change package manifests or lockfiles. Aurora 1.4.2 and shadcn 0.6.2
+also carry a pnpm dependency patch against the published 0.3.1 package, so
+their ordinary frozen installs and builds reproduce this runtime without a
+sibling checkout. Once 0.3.2 is published, update their dependency and lockfile
+and remove that temporary package patch. See the [performance analysis](../../docs/performance-analysis-2026-11-03.md)
+for the real-device browser comparison tool and measurement limits.
 
 ## Versioning
 
